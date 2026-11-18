@@ -3252,7 +3252,7 @@ private func generateLoopTask<
 }
 
 /// Measures the execution time of a closure.
-private func measure(_ closure: () throws -> Void) rethrows -> TimeInterval {
+func measure(_ closure: () throws -> Void) rethrows -> TimeInterval {
     let start = Date.timeIntervalSinceReferenceDate
     try closure()
     return Date.timeIntervalSinceReferenceDate - start
