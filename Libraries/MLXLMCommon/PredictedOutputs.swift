@@ -30,6 +30,9 @@ public struct PredictedOutputTokenIterator: TokenIteratorProtocol {
 
     /// Most tokens proposed per verification pass.
     let maxDraftTokens: Int
+    /// Tokens proposed in the first pass and after a rejection; doubles after a fully accepted pass.
+    let baseDraftTokens: Int
+    private var draftWindow: Int
     /// Length of the suffix of generated tokens used to re-align with the prediction or prompt.
     let matchLength: Int
 
@@ -72,6 +75,8 @@ public struct PredictedOutputTokenIterator: TokenIteratorProtocol {
     ///   - prediction: token IDs the caller expects the output to contain, in order
     ///   - parameters: generation parameters; speculation is exact only with greedy sampling
     ///   - maxDraftTokens: most tokens proposed per verification pass
+    ///   - baseDraftTokens: first and post-rejection pass size; grows ×2 up to `maxDraftTokens`
+    ///     while passes are fully accepted (defaults to `maxDraftTokens`)
     ///   - matchLength: suffix length used to re-align with the prediction or the prompt
     ///   - lookupContext: tokens searched by prompt lookup; defaults to `input`
     public init(
@@ -82,6 +87,7 @@ public struct PredictedOutputTokenIterator: TokenIteratorProtocol {
         prediction: [Int],
         parameters: GenerateParameters,
         maxDraftTokens: Int = 8,
+        baseDraftTokens: Int? = nil,
         matchLength: Int = 3,
         lookupContext: [Int]? = nil,
         components: GenerationComponents = .init()
@@ -111,6 +117,8 @@ public struct PredictedOutputTokenIterator: TokenIteratorProtocol {
         self.processor = components.logitProcessor(parameters: parameters, model: model)
         self.maxTokens = parameters.maxTokens
         self.maxDraftTokens = maxDraftTokens
+        self.baseDraftTokens = Swift.min(baseDraftTokens ?? maxDraftTokens, maxDraftTokens)
+        self.draftWindow = self.baseDraftTokens
         self.matchLength = matchLength
         self.prediction = prediction
         // The full prompt for prompt lookup; `input` may hold only the uncached tail.
@@ -199,7 +207,7 @@ public struct PredictedOutputTokenIterator: TokenIteratorProtocol {
     mutating func speculateRound() {
         let remaining = maxTokens.map { $0 - tokenCount } ?? maxDraftTokens
         guard remaining > 0 else { return }
-        let draft = passthroughReason == nil ? proposal(limit: Swift.min(remaining, maxDraftTokens)) : []
+        let draft = passthroughReason == nil ? proposal(limit: Swift.min(remaining, draftWindow)) : []
         guard !draft.isEmpty else {
             plainRound()
             return
@@ -246,6 +254,9 @@ public struct PredictedOutputTokenIterator: TokenIteratorProtocol {
             processor?.didSample(token: MLXArray(Int32(draft[accepted])))
             accepted += 1
         }
+        // Bigger passes cost less per token, but a rejection wastes the rest of the pass.
+        draftWindow = accepted == numDraft
+            ? Swift.min(maxDraftTokens, 2 * (draftWindow + 1) - 1) : baseDraftTokens
         let finalToken = verified[accepted]
         processor?.didSample(token: MLXArray(Int32(finalToken)))
         pendingTokens.append(contentsOf: draft[0 ..< accepted])
